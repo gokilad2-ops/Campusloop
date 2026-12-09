@@ -15,7 +15,7 @@ const TILES=[['All','🌈'],['Books','📚'],['Study Materials','📝'],['Electr
 const CATS=TILES.slice(1),ICON=Object.fromEntries(TILES);
 const DEPTS=['CSE','ECE','EEE','IT','Mechanical','Civil'],YEARS=['1st Year','2nd Year','3rd Year','4th Year'];
 const SRT={new:(a,b)=>b.ts-a.ts,pl:(a,b)=>a.price-b.price,ph:(a,b)=>b.price-a.price,da:(a,b)=>a.days-b.days,dd:(a,b)=>b.days-a.days};
-const KI={req:'📥',contact:'📞',ok:'🎉',no:'💬'};
+const KI={request:'📥',contact:'📞',ok:'🎉',no:'💬'};
 const PRODUCT_PHOTOS={1:'https://images.unsplash.com/photo-1516979187457-637abb4f9353?auto=format&fit=crop&w=700&q=80',2:'https://images.unsplash.com/photo-1587145820266-a5951ee6f620?auto=format&fit=crop&w=700&q=80',3:'https://images.unsplash.com/photo-1544947950-fa07a98d237f?auto=format&fit=crop&w=700&q=80',4:'https://images.unsplash.com/photo-1586363104862-3a5e2ab60d99?auto=format&fit=crop&w=700&q=80',5:'https://images.unsplash.com/photo-1517842645767-c639042777db?auto=format&fit=crop&w=700&q=80',6:'https://images.unsplash.com/photo-1553062407-98eeb64c6a62?auto=format&fit=crop&w=700&q=80',7:'https://images.unsplash.com/photo-1505740420928-5e560c06d30e?auto=format&fit=crop&w=700&q=80',8:'https://images.unsplash.com/photo-1556228720-195a672e8a03?auto=format&fit=crop&w=700&q=80',9:'https://images.unsplash.com/photo-1583485088034-697b5bc54ccd?auto=format&fit=crop&w=700&q=80',10:'https://images.unsplash.com/photo-1507473885765-e6ed057f782c?auto=format&fit=crop&w=700&q=80'};
 
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
