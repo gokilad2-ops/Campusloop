@@ -188,6 +188,11 @@ function ensureStudentEmailAvailable(db, email, reg) {
     user.reg !== reg && user.role !== 'admin' && user.loginEmail === email
   )) fail(400, 'This email is already linked to an account.');
 }
+function recoveryAccountMatchesEmail(user, email) {
+  if (!user || user.role === 'admin') return false;
+  if (user.loginEmail) return Boolean(user.emailVerifiedAt && user.loginEmail === email);
+  return email.slice(0, email.lastIndexOf('@')) === String(user.reg);
+}
 function checkEmailConfiguration() {
   if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD || !process.env.EMAIL_OTP_SECRET ||
       process.env.EMAIL_OTP_SECRET.length < 32) {
@@ -275,13 +280,24 @@ const A = {
     return { ok: true, email };
   },
 
+  async startEmailRecovery(db, b) {
+    const reg = clean(b.reg, 10), email = studentEmail(b.email);
+    const user = db.users[reg];
+    if (!recoveryAccountMatchesEmail(user, email)) {
+      fail(400, 'Registration number and college email could not be verified.');
+    }
+    ensureStudentEmailAvailable(db, email, reg);
+    await issueEmailCode(db, email, { purpose: 'recovery', reg });
+    return { ok: true, email };
+  },
+
   async resendEmailCode(db, b) {
     const email = studentEmail(b.email);
     const previous = db.emailChallenges[email];
     if (!previous || previous.expiresAt <= Date.now()) {
       fail(400, 'The code is invalid or expired. Start verification again.');
     }
-    if (previous.verifiedAt) fail(400, 'This email is already verified for signup. Create your CampusLoop password.');
+    if (previous.verifiedAt) fail(400, 'This email is already verified. Continue to set your CampusLoop password.');
     const { purpose, reg, name } = previous;
     await issueEmailCode(db, email, { purpose, reg, name });
     return { ok: true, email };
@@ -347,6 +363,55 @@ const A = {
     user.loginEmail = email;
     user.emailVerifiedAt = Date.now();
     delete db.emailChallenges[email];
+    const token = crypto.randomBytes(32).toString('hex');
+    db.sessions[token] = { reg: user.reg, exp: Date.now() + SESSION_MS };
+    return { token, me: privatePub(user) };
+  },
+
+  async verifyEmailRecovery(db, b) {
+    const email = studentEmail(b.email), code = String(b.code ?? '').trim();
+    const challenge = checkEmailCode(db, email, code, 'recovery');
+    const user = db.users[challenge.reg];
+    if (!recoveryAccountMatchesEmail(user, email)) {
+      delete db.emailChallenges[email];
+      fail(400, 'This account can no longer be recovered with this code. Start again.', true);
+    }
+    const verificationToken = crypto.randomBytes(32).toString('hex');
+    challenge.verifiedAt = Date.now();
+    challenge.recoveryTokenDigest = emailCodeDigest(email, verificationToken, process.env.EMAIL_OTP_SECRET);
+    challenge.digest = '';
+    return { ok: true, email, verificationToken };
+  },
+
+  async completeEmailRecovery(db, b) {
+    const email = studentEmail(b.email), verificationToken = String(b.verificationToken ?? '');
+    const password = String(b.password ?? '');
+    const challenge = db.emailChallenges[email];
+    if (!challenge || challenge.purpose !== 'recovery' || !challenge.verifiedAt ||
+        challenge.expiresAt <= Date.now() || !/^[a-f0-9]{64}$/i.test(verificationToken)) {
+      fail(400, 'Email verification expired. Start password recovery again.');
+    }
+    if (password.length < 6 || password.length > 200) {
+      fail(400, 'Password must be 6 to 200 characters.');
+    }
+    const expected = Buffer.from(challenge.recoveryTokenDigest || '', 'hex');
+    const actual = Buffer.from(emailCodeDigest(email, verificationToken, process.env.EMAIL_OTP_SECRET), 'hex');
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(actual, expected)) {
+      fail(401, 'Email verification expired. Start password recovery again.');
+    }
+    const user = db.users[challenge.reg];
+    if (!recoveryAccountMatchesEmail(user, email)) {
+      delete db.emailChallenges[email];
+      fail(400, 'This account can no longer be recovered. Start again.', true);
+    }
+    ensureStudentEmailAvailable(db, email, user.reg);
+    user.hash = await hash(password);
+    user.loginEmail ||= email;
+    user.emailVerifiedAt ||= Date.now();
+    delete db.emailChallenges[email];
+    for (const [session, details] of Object.entries(db.sessions)) {
+      if (details.reg === user.reg) delete db.sessions[session];
+    }
     const token = crypto.randomBytes(32).toString('hex');
     db.sessions[token] = { reg: user.reg, exp: Date.now() + SESSION_MS };
     return { token, me: privatePub(user) };
@@ -601,10 +666,13 @@ const A = {
 export const authActions = Object.freeze({
   startEmailSignup: A.startEmailSignup,
   startEmailMigration: A.startEmailMigration,
+  startEmailRecovery: A.startEmailRecovery,
   resendEmailCode: A.resendEmailCode,
   verifyEmailSignup: A.verifyEmailSignup,
   completeEmailSignup: A.completeEmailSignup,
   verifyEmailMigration: A.verifyEmailMigration,
+  verifyEmailRecovery: A.verifyEmailRecovery,
+  completeEmailRecovery: A.completeEmailRecovery,
   login: A.login
 });
 

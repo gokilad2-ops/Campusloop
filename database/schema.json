@@ -8,6 +8,6 @@
   "wish":     { "<reg>": [1, 2] },
   "viewed":   { "<reg>": [3, 4] },
   "sessions": { "<token>": { "reg": "<reg>", "exp": 0 } },
-  "emailChallenges": { "<normalized email>": { "purpose": "signup | migration", "reg": "<reg>", "digest": "HMAC-SHA256 (never sent to browser)", "signupTokenDigest": "HMAC-SHA256 (never sent to browser)", "expiresAt": 0, "verifiedAt": 0, "attempts": 0 } },
+  "emailChallenges": { "<normalized email>": { "purpose": "signup | migration | recovery", "reg": "<reg>", "digest": "HMAC-SHA256 (never sent to browser)", "signupTokenDigest": "HMAC-SHA256 (never sent to browser)", "recoveryTokenDigest": "HMAC-SHA256 (never sent to browser)", "expiresAt": 0, "verifiedAt": 0, "attempts": 0 } },
   "emailOtpSends": { "<normalized email>": [0] }
 }

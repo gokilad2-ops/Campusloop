@@ -41,7 +41,7 @@ function ask(msg,fn){CB=fn;modal(`<h2 class=pix style="font-size:18px">Are you s
 async function api(action,data={}){
   const r=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,token:localStorage.getItem(TK)||'',...data})});
   const j=await r.json().catch(()=>({}));
-  if(!r.ok){if(r.status===401&&!['login','signup','startEmailSignup','startEmailMigration','verifyEmailSignup','verifyEmailMigration','resendEmailCode'].includes(action))logoutLocal();throw new Error(j.error||'Something went wrong.')}
+  if(!r.ok){if(r.status===401&&!['login','signup','startEmailSignup','startEmailMigration','startEmailRecovery','verifyEmailSignup','verifyEmailMigration','verifyEmailRecovery','completeEmailRecovery','resendEmailCode'].includes(action))logoutLocal();throw new Error(j.error||'Something went wrong.')}
   return j;
 }
 async function refresh(){S=await api('state')}
@@ -54,7 +54,17 @@ async function run(action,data,msg){
 function auth(){
   const last=localStorage.getItem(LAST)||'';
   let content='';
-  if(MODE==='signup'&&AUTH_STAGE==='otp'){
+  if(MODE==='recovery'&&AUTH_STAGE==='otp'){
+    content=`<h2 class=pix>Verify your college email</h2><p class=auth-note>We sent a six-digit code to <b>${esc(AUTH_EMAIL)}</b>. It expires in 10 minutes.</p>
+      <form onsubmit="verifyEmailRecovery(event);return false"><label>One-time code</label><input id=otpCode inputmode=numeric autocomplete=one-time-code maxlength=6 pattern="[0-9]{6}" required>
+      <button class=btn>Verify email</button></form><button class="btn r" onclick="resendEmailCode()">Resend code</button>
+      <p class=sw><a onclick="setMode('recovery')">Start recovery again</a></p>`;
+  }else if(MODE==='recovery'&&AUTH_STAGE==='password'){
+    content=`<h2 class=pix>Set a new CampusLoop password</h2><p class=auth-note>Your college email <b>${esc(AUTH_EMAIL)}</b> is verified. Choose a new password for this website.</p>
+      <form onsubmit="completeEmailRecovery(event);return false"><label>New CampusLoop password</label><input id=rp type=password autocomplete=new-password minlength=6 maxlength=200 required>
+      <label>Confirm new password</label><input id=rc type=password autocomplete=new-password minlength=6 maxlength=200 required>
+      <button class=btn>Save new password</button></form><p class=sw><a onclick="setMode('login')">Back to log in</a></p>`;
+  }else if(MODE==='signup'&&AUTH_STAGE==='otp'){
     content=`<h2 class=pix>Verify your college email</h2><p class=auth-note>We sent a six-digit code to <b>${esc(AUTH_EMAIL)}</b>. It expires in 10 minutes.</p>
       <form onsubmit="verifyEmailSignup(event);return false"><label>One-time code</label><input id=otpCode inputmode=numeric autocomplete=one-time-code maxlength=6 pattern="[0-9]{6}" required>
       <button class=btn>Verify college email</button></form><button class="btn r" onclick="resendEmailCode()">Resend code</button>
@@ -82,12 +92,20 @@ function auth(){
       <label>Current CampusLoop password</label><input id=lp type=password autocomplete=current-password required>
       <label>College email</label><input id=le type=email autocomplete=email placeholder="you@${STUDENT_DOMAIN}" required>
       <button class=btn>Send verification code</button></form>
+      <p class=sw>Forgot your password? <a onclick="setMode('recovery')">Reset it with your college email</a></p>
+      <p class=sw><a onclick="setMode('login')">Back to log in</a></p>`;
+  }else if(MODE==='recovery'){
+    content=`<h2 class=pix>Recover your account</h2><p class=auth-note>Enter your registration number and official college email. We’ll send you a code to verify ownership before you set a new CampusLoop password.</p>
+      <form onsubmit="startEmailRecovery(event);return false"><label>Registration number</label><input id=rr inputmode=numeric maxlength=10 placeholder="202550 + 4 digits" required>
+      <label>College email</label><input id=re type=email autocomplete=email placeholder="you@${STUDENT_DOMAIN}" required>
+      <button class=btn>Send recovery code</button></form>
       <p class=sw><a onclick="setMode('login')">Back to log in</a></p>`;
   }else{
     content=`<h2 class=pix>Log in</h2><form onsubmit="login(event);return false">
       <label>College email</label><input id=li type=email autocomplete=username placeholder="you@${STUDENT_DOMAIN}" required value="${esc(last)}">
       <label>CampusLoop password</label><input id=lp type=password autocomplete=current-password required>
       <button class=btn>Log in</button></form>
+      <p class=sw><a onclick="setMode('recovery')">Forgot your CampusLoop password?</a></p>
       <p class=sw>New here? <a onclick="setMode('signup')">Create an account</a></p>
       <p class=sw>Already have a registration-number account? <a onclick="setMode('legacy')">Verify your college email</a></p>`;
   }
@@ -139,10 +157,34 @@ async function startEmailMigration(e){
     AUTH_EMAIL=email.toLowerCase();AUTH_STAGE='otp';render();toast('Verification code sent to your college email.');
   }catch(err){toast(err.message,0)}
 }
+async function startEmailRecovery(e){
+  e.preventDefault();
+  const email=$('#re').value.trim();
+  try{
+    await api('startEmailRecovery',{reg:$('#rr').value.trim(),email});
+    AUTH_EMAIL=email.toLowerCase();AUTH_STAGE='otp';render();toast('Verification code sent to your college email.');
+  }catch(err){toast(err.message,0)}
+}
 async function verifyEmailMigration(e){
   e.preventDefault();
   try{const j=await api('verifyEmailMigration',{email:AUTH_EMAIL,code:$('#otpCode').value});await completeLogin(j,AUTH_EMAIL)}
   catch(err){toast(err.message,0)}
+}
+async function verifyEmailRecovery(e){
+  e.preventDefault();
+  try{
+    const j=await api('verifyEmailRecovery',{email:AUTH_EMAIL,code:$('#otpCode').value});
+    AUTH_VERIFICATION_TOKEN=j.verificationToken;AUTH_STAGE='password';render();toast('College email verified. Set a new CampusLoop password.');
+  }catch(err){toast(err.message,0)}
+}
+async function completeEmailRecovery(e){
+  e.preventDefault();
+  const password=$('#rp').value;
+  if(password!==$('#rc').value)return bad('Passwords do not match.');
+  try{
+    const j=await api('completeEmailRecovery',{email:AUTH_EMAIL,verificationToken:AUTH_VERIFICATION_TOKEN,password});
+    await completeLogin(j,AUTH_EMAIL);
+  }catch(err){toast(err.message,0)}
 }
 async function resendEmailCode(){
   try{await api('resendEmailCode',{email:AUTH_EMAIL});toast('A new verification code was sent.')}

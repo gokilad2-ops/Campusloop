@@ -192,3 +192,88 @@ test('existing students migrate with their current CampusLoop password; admin em
     reg: '2025501234', password: 'wrong-password', email: 'other@student.annauniv.edu'
   }), /incorrect/);
 });
+
+test('existing students can recover a CampusLoop password with their matching college email', async () => {
+  const salt = 'legacy-account-salt';
+  const oldHash = `${salt}:${crypto.scryptSync('old-campus-password', salt, 64).toString('hex')}`;
+  const db = state({
+    '2025501234': {
+      reg: '2025501234', name: 'Existing Student', email: 'contact@example.com',
+      role: 'student', hash: oldHash, dept: 'CSE', year: '2nd Year'
+    }
+  });
+  db.items.push({ id: 1, title: 'Existing listing', owner: '2025501234' });
+  db.sessions['old-session'] = { reg: '2025501234', exp: Date.now() + 60000 };
+  const email = '2025501234@student.annauniv.edu';
+  const code = await withCapturedCode(() => authActions.startEmailRecovery(db, {
+    reg: '2025501234', email
+  }));
+  assert.equal(db.emailChallenges[email].purpose, 'recovery');
+
+  const verification = await authActions.verifyEmailRecovery(db, { email, code });
+  await assert.rejects(() => authActions.completeEmailRecovery(db, {
+    email, verificationToken: 'invalid-token', password: 'new-campus-password'
+  }), /Email verification expired/);
+  const result = await authActions.completeEmailRecovery(db, {
+    email, verificationToken: verification.verificationToken, password: 'new-campus-password'
+  });
+  assert.notEqual(db.users['2025501234'].hash, oldHash);
+  assert.equal(db.users['2025501234'].email, 'contact@example.com');
+  assert.equal(db.users['2025501234'].loginEmail, email);
+  assert.ok(db.users['2025501234'].emailVerifiedAt);
+  assert.equal(db.items[0].owner, '2025501234');
+  assert.equal(db.sessions['old-session'], undefined);
+  assert.equal(db.emailChallenges[email], undefined);
+  assert.ok(result.token);
+  assert.equal((await authActions.login(db, { email, password: 'new-campus-password' })).me.reg, '2025501234');
+  await assert.rejects(
+    () => authActions.login(db, { email, password: 'old-campus-password' }),
+    /Login unsuccessful/
+  );
+});
+
+test('verified students can recover only with their already-linked college email', async () => {
+  const salt = 'legacy-account-salt';
+  const email = '2025505678@student.annauniv.edu';
+  const db = state({
+    '2025505678': {
+      reg: '2025505678', name: 'Verified Student', role: 'student',
+      hash: `${salt}:${crypto.scryptSync('old-campus-password', salt, 64).toString('hex')}`,
+      loginEmail: email, emailVerifiedAt: Date.now()
+    }
+  });
+  const code = await withCapturedCode(() => authActions.startEmailRecovery(db, {
+    reg: '2025505678', email
+  }));
+  const verification = await authActions.verifyEmailRecovery(db, { email, code });
+  const result = await authActions.completeEmailRecovery(db, {
+    email, verificationToken: verification.verificationToken, password: 'new-campus-password'
+  });
+  assert.equal(result.me.loginEmail, email);
+  assert.equal((await authActions.login(db, { email, password: 'new-campus-password' })).me.reg, '2025505678');
+});
+
+test('password recovery rejects account mismatches and admin accounts without sending email', async () => {
+  const db = state({
+    '2025501234': {
+      reg: '2025501234', name: 'Existing Student', role: 'student', hash: 'salt:hash'
+    },
+    '2025505678': {
+      reg: '2025505678', name: 'Verified Student', role: 'student', hash: 'salt:hash',
+      loginEmail: '2025505678@student.annauniv.edu', emailVerifiedAt: Date.now()
+    },
+    '2025509999': {
+      reg: '2025509999', name: 'Admin', role: 'admin', hash: 'salt:hash'
+    }
+  });
+  await assert.rejects(() => authActions.startEmailRecovery(db, {
+    reg: '2025501234', email: 'attacker@student.annauniv.edu'
+  }), /could not be verified/);
+  await assert.rejects(() => authActions.startEmailRecovery(db, {
+    reg: '2025505678', email: 'attacker@student.annauniv.edu'
+  }), /could not be verified/);
+  await assert.rejects(() => authActions.startEmailRecovery(db, {
+    reg: '2025509999', email: '2025509999@student.annauniv.edu'
+  }), /could not be verified/);
+  assert.deepEqual(db.emailChallenges, {});
+});
