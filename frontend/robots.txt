@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mitcampusloop.vercel.app/sitemap.xml

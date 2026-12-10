@@ -1,5 +1,5 @@
 /* CampusLoop frontend. All data comes from /api (shared database). */
-const API='/api',TK='cl_token',LAST='cl_last';
+const API='/api',TK='cl_token',LAST='cl_last',STUDENT_DOMAIN='student.annauniv.edu';
 const P={k:'#1b1b1b',g:'#6cc24a',d:'#7fd05a',T:'#3a8a3c',s:'#fff1e8',m:'#bfe6a6',e:'#e5557a',b:'#ffb3c1',l:'#b9f08a',p:'#f08a8a',q:'#c85a6a',f:'#f6a0b4',h:'#ffd1da',w:'#fff'};
 const SP={
 girl:["..gg........gg..","..gg..kkkk..gg..","....kkmmmmkk....","...kmmmmmmmmk...","..kmmmmmmmmmmk..","..kmmssssssmmk..","..kmssssssssmk..","..kmseesseesmk..","..kmssssbbssmk..","...kmsssssssmk..","....kkssssskk...","...kkllllllllkk.","..kllllllllllllk","..kddddddddddddk",".....ss....ss...",".....kk....kk..."],
@@ -20,7 +20,7 @@ const PRODUCT_PHOTOS={1:'https://images.unsplash.com/photo-1516979187457-637abb4
 
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
 let S=null;                       // server state for the signed-in student
-let F={q:'',cat:'All',type:'',status:'',free:false,sort:'new'},TAB='list',EDIT=null,IMG='',CUR='home',MODE='login',CB=null,qi=0,CHAT_ID=null,CHAT_TIMER=0,CHAT_LOADING=false,CHAT_SENDING=false,INBOX=null,INBOX_LOADING=false,INBOX_ERROR='',CHAT_MESSAGES=[],CHAT_STATUS='Accepted';
+let F={q:'',cat:'All',type:'',status:'',free:false,sort:'new'},TAB='list',EDIT=null,IMG='',CUR='home',MODE='login',AUTH_STAGE='form',AUTH_EMAIL='',AUTH_VERIFICATION_TOKEN='',CB=null,qi=0,CHAT_ID=null,CHAT_TIMER=0,CHAT_LOADING=false,CHAT_SENDING=false,INBOX=null,INBOX_LOADING=false,INBOX_ERROR='',CHAT_MESSAGES=[],CHAT_STATUS='Accepted';
 
 const isAdmin=()=>S.me.role==='admin';
 const U=r=>S.users[r]||{name:'Unknown',reg:r,phone:'—',email:'—',dept:'',year:''};
@@ -41,7 +41,7 @@ function ask(msg,fn){CB=fn;modal(`<h2 class=pix style="font-size:18px">Are you s
 async function api(action,data={}){
   const r=await fetch(API,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action,token:localStorage.getItem(TK)||'',...data})});
   const j=await r.json().catch(()=>({}));
-  if(!r.ok){if(r.status===401&&action!=='login'&&action!=='signup')logoutLocal();throw new Error(j.error||'Something went wrong.')}
+  if(!r.ok){if(r.status===401&&!['login','signup','startEmailSignup','startEmailMigration','verifyEmailSignup','verifyEmailMigration','resendEmailCode'].includes(action))logoutLocal();throw new Error(j.error||'Something went wrong.')}
   return j;
 }
 async function refresh(){S=await api('state')}
@@ -51,25 +51,103 @@ async function run(action,data,msg){
 }
 
 /* ---------- auth ---------- */
-function auth(){const L=MODE=='login',last=localStorage.getItem(LAST)||'';
+function auth(){
+  const last=localStorage.getItem(LAST)||'';
+  let content='';
+  if(MODE==='signup'&&AUTH_STAGE==='otp'){
+    content=`<h2 class=pix>Verify your college email</h2><p class=auth-note>We sent a six-digit code to <b>${esc(AUTH_EMAIL)}</b>. It expires in 10 minutes.</p>
+      <form onsubmit="verifyEmailSignup(event);return false"><label>One-time code</label><input id=otpCode inputmode=numeric autocomplete=one-time-code maxlength=6 pattern="[0-9]{6}" required>
+      <button class=btn>Verify college email</button></form><button class="btn r" onclick="resendEmailCode()">Resend code</button>
+      <p class=sw><a onclick="setMode('signup')">Start signup again</a></p>`;
+  }else if(MODE==='signup'&&AUTH_STAGE==='password'){
+    content=`<h2 class=pix>Create your CampusLoop password</h2><p class=auth-note>Your college email <b>${esc(AUTH_EMAIL)}</b> is verified. Create a separate password for this website.</p>
+      <form onsubmit="completeEmailSignup(event);return false"><label>New CampusLoop password</label><input id=sp type=password autocomplete=new-password minlength=6 maxlength=200 required>
+      <label>Confirm CampusLoop password</label><input id=sc type=password autocomplete=new-password minlength=6 maxlength=200 required>
+      <button class=btn>Create account</button></form><p class=sw><a onclick="setMode('signup')">Start signup again</a></p>`;
+  }else if(MODE==='legacy'&&AUTH_STAGE==='otp'){
+    content=`<h2 class=pix>Verify your college email</h2><p class=auth-note>We sent a six-digit code to <b>${esc(AUTH_EMAIL)}</b>. It expires in 10 minutes.</p>
+      <form onsubmit="verifyEmailMigration(event);return false"><label>One-time code</label><input id=otpCode inputmode=numeric autocomplete=one-time-code maxlength=6 pattern="[0-9]{6}" required>
+      <button class=btn>Verify and continue</button></form><button class="btn r" onclick="resendEmailCode()">Resend code</button>
+      <p class=sw><a onclick="setMode('legacy')">Start verification again</a></p>`;
+  }else if(MODE==='signup'){
+    content=`<h2 class=pix>Join CampusLoop</h2><p class=auth-note>Use your official college email. We’ll send a code to verify it before you create your website password.</p>
+      <form onsubmit="signup(event);return false"><label>Registration number</label><input id=sr inputmode=numeric maxlength=10 placeholder="202550 + 4 digits" required>
+      <label>Full name</label><input id=sn autocomplete=name placeholder="Your full name" required>
+      <label>College email</label><input id=se type=email autocomplete=email placeholder="you@${STUDENT_DOMAIN}" required>
+      <button class=btn>Send verification code</button></form>
+      <p class=sw>Already registered? <a onclick="setMode('login')">Log in.</a></p>`;
+  }else if(MODE==='legacy'){
+    content=`<h2 class=pix>Verify an existing account</h2><p class=auth-note>Confirm your current CampusLoop password, then verify your college email to move to email login.</p>
+      <form onsubmit="startEmailMigration(event);return false"><label>Registration number</label><input id=lr inputmode=numeric maxlength=10 placeholder="202550 + 4 digits" required>
+      <label>Current CampusLoop password</label><input id=lp type=password autocomplete=current-password required>
+      <label>College email</label><input id=le type=email autocomplete=email placeholder="you@${STUDENT_DOMAIN}" required>
+      <button class=btn>Send verification code</button></form>
+      <p class=sw><a onclick="setMode('login')">Back to log in</a></p>`;
+  }else{
+    content=`<h2 class=pix>Log in</h2><form onsubmit="login(event);return false">
+      <label>College email</label><input id=li type=email autocomplete=username placeholder="you@${STUDENT_DOMAIN}" required value="${esc(last)}">
+      <label>CampusLoop password</label><input id=lp type=password autocomplete=current-password required>
+      <button class=btn>Log in</button></form>
+      <p class=sw>New here? <a onclick="setMode('signup')">Create an account</a></p>
+      <p class=sw>Already have a registration-number account? <a onclick="setMode('legacy')">Verify your college email</a></p>`;
+  }
   return `<div class=auth><div class=lhero><div class=art>${sp('flower',8)}${sp('girl',11)}${sp('sprout',8)}</div>
   <h1 class=pix style="font-size:clamp(26px,4vw,40px)">CAMPUS<br><span style="color:var(--gr)">LOOP</span></h1>
   <p><b>Good finds. Better futures.</b><br>Donate, sell and discover second-hand treasures from your campus circle.</p></div>
-  <form class=acard onsubmit="${L?'login':'signup'}(event);return false"><div class=circ>${sp('sprout',6)}</div><h2 class=pix>${L?'Log in':'Join CampusLoop'}</h2>
-  <label>Registration number</label><input id=${L?'lr':'sr'} inputmode=numeric maxlength=10 placeholder="${L?'e.g. 2025501024':'202550 + 4 digits'}" required value="${esc(L?last:'')}">
-  ${L?'':'<label>Full name</label><input id=sn placeholder="Your full name" required>'}
-  <label>Password</label><input id=${L?'lp':'sp'} type=password placeholder="••••••••" required>
-  ${L?'':'<label>Confirm password</label><input id=sc type=password placeholder="••••••••" required>'}
-  <button class=btn>${L?'Log in':'Create account'}</button>
-  <p class=sw>${L?'New here? <a onclick="setMode(\'signup\')">Create a new account</a>':'Already have an account? <a onclick="setMode(\'login\')">Log in.</a>'}</p></form></div>`}
-const setMode=m=>{MODE=m;render()};
-async function login(e){e.preventDefault();const reg=$('#lr').value.trim();
-  try{const j=await api('login',{reg,password:$('#lp').value});localStorage.setItem(TK,j.token);localStorage.setItem(LAST,reg);CUR='home';await refresh();toast('Login successful ✓');render()}
-  catch(err){toast(err.message,0);const f=e.target;f.classList.add('shake');setTimeout(()=>f.classList.remove('shake'),400)}}
-async function signup(e){e.preventDefault();const reg=$('#sr').value.trim(),name=$('#sn').value.trim(),pw=$('#sp').value;
-  if(pw!==$('#sc').value)return bad('Passwords do not match.');
-  try{await api('signup',{reg,name,password:pw});localStorage.setItem(LAST,reg);MODE='login';toast('Account created ✓ Please log in');render()}
-  catch(err){toast(err.message,0)}}
+  <div class=acard><div class=circ>${sp('sprout',6)}</div>${content}</div></div>`;
+}
+const setMode=m=>{MODE=m;AUTH_STAGE='form';AUTH_EMAIL='';AUTH_VERIFICATION_TOKEN='';render()};
+async function completeLogin(j,email){
+  localStorage.setItem(TK,j.token);localStorage.setItem(LAST,email);CUR='home';MODE='login';AUTH_STAGE='form';AUTH_EMAIL='';AUTH_VERIFICATION_TOKEN='';
+  await refresh();toast('Login successful ✓');render();
+}
+async function login(e){
+  e.preventDefault();
+  try{const email=$('#li').value.trim(),j=await api('login',{email,password:$('#lp').value});await completeLogin(j,email)}
+  catch(err){toast(err.message,0);const f=e.target;f.classList.add('shake');setTimeout(()=>f.classList.remove('shake'),400)}
+}
+async function signup(e){
+  e.preventDefault();
+  const email=$('#se').value.trim(),reg=$('#sr').value.trim(),name=$('#sn').value.trim();
+  try{
+    await api('startEmailSignup',{email,reg,name});
+    AUTH_EMAIL=email.trim().toLowerCase();AUTH_STAGE='otp';render();toast('Verification code sent to your college email.');
+  }catch(err){toast(err.message,0)}
+}
+async function verifyEmailSignup(e){
+  e.preventDefault();
+  try{
+    const j=await api('verifyEmailSignup',{email:AUTH_EMAIL,code:$('#otpCode').value});
+    AUTH_VERIFICATION_TOKEN=j.verificationToken;AUTH_STAGE='password';render();toast('College email verified. Create your CampusLoop password.');
+  }
+  catch(err){toast(err.message,0)}
+}
+async function completeEmailSignup(e){
+  e.preventDefault();
+  const password=$('#sp').value;
+  if(password!==$('#sc').value)return bad('Passwords do not match.');
+  try{
+    const j=await api('completeEmailSignup',{email:AUTH_EMAIL,verificationToken:AUTH_VERIFICATION_TOKEN,password});
+    await completeLogin(j,AUTH_EMAIL);
+  }catch(err){toast(err.message,0)}
+}
+async function startEmailMigration(e){
+  e.preventDefault();
+  const email=$('#le').value.trim();
+  try{
+    await api('startEmailMigration',{reg:$('#lr').value.trim(),password:$('#lp').value,email});
+    AUTH_EMAIL=email.toLowerCase();AUTH_STAGE='otp';render();toast('Verification code sent to your college email.');
+  }catch(err){toast(err.message,0)}
+}
+async function verifyEmailMigration(e){
+  e.preventDefault();
+  try{const j=await api('verifyEmailMigration',{email:AUTH_EMAIL,code:$('#otpCode').value});await completeLogin(j,AUTH_EMAIL)}
+  catch(err){toast(err.message,0)}
+}
+async function resendEmailCode(){
+  try{await api('resendEmailCode',{email:AUTH_EMAIL});toast('A new verification code was sent.')}
+  catch(err){toast(err.message,0)}
+}
 function logoutLocal(){clearInterval(CHAT_TIMER);CHAT_TIMER=0;CHAT_ID=null;INBOX=null;CHAT_MESSAGES=[];CHAT_LOADING=false;CHAT_SENDING=false;INBOX_LOADING=false;S=null;CUR='home';render()}
 async function logout(){try{await api('logout')}catch(e){}logoutLocal();toast('Logged out. See you soon!')}
 

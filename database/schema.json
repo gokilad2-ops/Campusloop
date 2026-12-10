@@ -1,5 +1,5 @@
 {
-  "users":    { "<reg>": { "reg": "202550XXXX", "name": "", "dept": "", "year": "", "phone": "", "email": "", "role": "student | admin", "hash": "scrypt salt:hash (never sent to browser)" } },
+  "users":    { "<reg>": { "reg": "202550XXXX", "name": "", "dept": "", "year": "", "phone": "", "email": "", "loginEmail": "verified @student.annauniv.edu address (private)", "emailVerifiedAt": 0, "role": "student | admin", "hash": "scrypt salt:hash (never sent to browser)" } },
   "items":    [ { "id": 1, "title": "", "desc": "", "cat": "", "cond": "", "type": "Donate | Sell", "price": 0, "days": 0, "owner": "<reg>", "phone": "", "dept": "", "status": "Available | Reserved | Completed", "img": "data:image/jpeg;base64,...", "ts": 0 } ],
   "reqs":     [ { "id": 1, "item": 1, "from": "<reg>", "to": "<reg>", "status": "Pending | Accepted | Declined | Completed", "date": "" } ],
   "notes":    [ { "id": 1, "to": "<reg>", "k": "req | ok | no", "msg": "", "read": false, "ts": 0 } ],
@@ -7,5 +7,7 @@
   "reports":  [ { "id": 1, "item": 1, "title": "", "owner": "<reg>", "from": "<reg>", "reason": "", "details": "", "status": "Open | Reviewed | Dismissed", "ts": 0 } ],
   "wish":     { "<reg>": [1, 2] },
   "viewed":   { "<reg>": [3, 4] },
-  "sessions": { "<token>": { "reg": "<reg>", "exp": 0 } }
+  "sessions": { "<token>": { "reg": "<reg>", "exp": 0 } },
+  "emailChallenges": { "<normalized email>": { "purpose": "signup | migration", "reg": "<reg>", "digest": "HMAC-SHA256 (never sent to browser)", "signupTokenDigest": "HMAC-SHA256 (never sent to browser)", "expiresAt": 0, "verifiedAt": 0, "attempts": 0 } },
+  "emailOtpSends": { "<normalized email>": [0] }
 }

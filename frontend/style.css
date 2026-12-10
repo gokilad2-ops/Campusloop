@@ -49,6 +49,8 @@ label{font-weight:700;font-size:12px;display:block;margin:12px 0 4px}
 .acard .circ{width:110px;height:110px;border-radius:50%;border:3px solid var(--lime);margin:0 auto 10px;display:grid;place-items:center;background:var(--lime2)}
 .acard h2{text-align:center;margin-bottom:6px}.acard .btn{width:100%;margin-top:18px}
 .acard p.sw{text-align:center;margin-top:14px;color:#555}.acard a{color:var(--dg);font-weight:700;cursor:pointer}
+.acard form{width:100%}.auth-note{color:#555;text-align:center;margin:8px 0}
+.acard form+.btn{margin-top:10px}
 .shake{animation:shk .3s}
 .lhero{background:linear-gradient(180deg,var(--lime),#fff);border-radius:36px;padding:28px;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:12px}
 #toast{position:fixed;top:18px;left:50%;transform:translateX(-50%);z-index:20;padding:12px 22px;border-radius:30px;font-weight:700;display:none;background:var(--lime);color:#000;border:2px solid #000}

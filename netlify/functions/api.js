@@ -3,6 +3,14 @@
 // Passwords are hashed with scrypt. Admin is set from environment variables.
 import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
+import {
+  emailCodeDigest,
+  generateEmailCode,
+  normalizeEmail,
+  normalizeStudentEmail,
+  sendVerificationEmail,
+  verifyEmailCode
+} from './email-auth.js';
 
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
@@ -15,11 +23,15 @@ const TOPICS = ['Account or login', 'Listing problem', 'Request problem', 'Repor
 const REPORT_REASONS = ['Misleading or inaccurate listing', 'Prohibited or unsafe item', 'Inappropriate content', 'Suspected scam', 'Other'];
 const TSTAT = ['Open', 'In Progress', 'Resolved'];
 const SESSION_MS = 7 * 24 * 60 * 60 * 1000;
+const EMAIL_CODE_TTL_MS = 10 * 60 * 1000;
+const EMAIL_CODE_RESEND_MS = 60 * 1000;
+const EMAIL_CODE_MAX_ATTEMPTS = 5;
+const EMAIL_CODE_MAX_SENDS_PER_HOUR = 5;
 
 class HttpError extends Error {
-  constructor(status, msg) { super(msg); this.status = status; }
+  constructor(status, msg, persist = false) { super(msg); this.status = status; this.persist = persist; }
 }
-const fail = (s, m) => { throw new HttpError(s, m); };
+const fail = (s, m, persist = false) => { throw new HttpError(s, m, persist); };
 const json = (status, obj) => new Response(JSON.stringify(obj), {
   status,
   headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
@@ -89,8 +101,19 @@ async function load() {
   }
   db.reports ||= [];
   db.messages ||= [];
+  db.emailChallenges ||= {};
+  db.emailOtpSends ||= {};
   db.mid ||= db.messages.reduce((max, message) => Math.max(max, Number(message.id) || 0), 0) + 1;
   db.pid ||= db.reports.reduce((max, report) => Math.max(max, Number(report.id) || 0), 0) + 1;
+  const hourAgo = Date.now() - 60 * 60 * 1000;
+  for (const [email, timestamps] of Object.entries(db.emailOtpSends)) {
+    const recent = timestamps.filter(timestamp => timestamp > hourAgo);
+    if (recent.length) db.emailOtpSends[email] = recent;
+    else delete db.emailOtpSends[email];
+  }
+  for (const [email, challenge] of Object.entries(db.emailChallenges)) {
+    if (challenge.expiresAt <= Date.now()) delete db.emailChallenges[email];
+  }
   // Create the admin account from environment variables if it doesn't exist yet
   // Admin account is controlled only by environment variables (ADMIN_REG, ADMIN_EMAIL, ADMIN_PASSWORD).
   // It is created or promoted automatically, and the password updates when the variable changes.
@@ -129,6 +152,7 @@ function me(db, token) {
 }
 const isAdmin = u => u.role === 'admin';
 const pub = u => ({ reg: u.reg, name: u.name, dept: u.dept || '', year: u.year || '', phone: u.phone || '', email: u.email || '', role: u.role || 'student' });
+const privatePub = u => ({ ...pub(u), loginEmail: u.role === 'admin' ? ADMIN_EMAIL : (u.loginEmail || '') });
 const addN = (db, to, k, msg, extra = {}) => {
   const note = { id: db.nid++, to, k, msg, read: false, ts: Date.now(), ...extra };
   db.notes.unshift(note);
@@ -151,24 +175,193 @@ function inboxFor(db, user) {
     }).sort((a, b) => b.lastAt - a.lastAt);
 }
 
+function studentEmail(value) {
+  try { return normalizeStudentEmail(value); }
+  catch (error) { fail(400, error.message); }
+}
+function emailAddress(value) {
+  try { return normalizeEmail(value); }
+  catch { fail(400, 'Enter a valid email address.'); }
+}
+function ensureStudentEmailAvailable(db, email, reg) {
+  if (email === ADMIN_EMAIL || Object.values(db.users).some(user =>
+    user.reg !== reg && user.role !== 'admin' && user.loginEmail === email
+  )) fail(400, 'This email is already linked to an account.');
+}
+function checkEmailConfiguration() {
+  if (!process.env.GMAIL_USER || !process.env.GMAIL_APP_PASSWORD || !process.env.EMAIL_OTP_SECRET ||
+      process.env.EMAIL_OTP_SECRET.length < 32) {
+    fail(503, 'Email verification is not configured. Please contact support.');
+  }
+}
+function checkEmailSendLimit(db, email) {
+  const now = Date.now(), history = db.emailOtpSends[email] || [];
+  if (history.length >= EMAIL_CODE_MAX_SENDS_PER_HOUR) {
+    fail(429, 'Too many verification emails. Please try again later.');
+  }
+  const previous = db.emailChallenges[email];
+  if (previous && now - previous.sentAt < EMAIL_CODE_RESEND_MS) {
+    fail(429, 'Please wait a minute before requesting another code.');
+  }
+}
+async function issueEmailCode(db, email, details) {
+  checkEmailConfiguration();
+  checkEmailSendLimit(db, email);
+  const now = Date.now(), code = generateEmailCode();
+  const challenge = {
+    ...details,
+    digest: emailCodeDigest(email, code, process.env.EMAIL_OTP_SECRET),
+    createdAt: now,
+    sentAt: now,
+    expiresAt: now + EMAIL_CODE_TTL_MS,
+    attempts: 0
+  };
+  try {
+    await sendVerificationEmail(email, code);
+  } catch (error) {
+    console.error('CampusLoop verification email delivery failed:', error.message);
+    fail(502, 'Unable to send a verification code right now. Please try again later.');
+  }
+  db.emailChallenges[email] = challenge;
+  db.emailOtpSends[email] = [...(db.emailOtpSends[email] || []), now];
+}
+function checkEmailCode(db, email, code, purpose) {
+  const challenge = db.emailChallenges[email];
+  if (!challenge || challenge.purpose !== purpose) {
+    fail(400, 'The code is invalid or expired. Request a new code.');
+  }
+  if (challenge.expiresAt <= Date.now()) {
+    delete db.emailChallenges[email];
+    fail(400, 'The code is invalid or expired. Request a new code.', true);
+  }
+  if (challenge.attempts >= EMAIL_CODE_MAX_ATTEMPTS) {
+    fail(429, 'Too many incorrect codes. Request a new code.');
+  }
+  challenge.attempts++;
+  if (!verifyEmailCode(email, code, challenge.digest, process.env.EMAIL_OTP_SECRET)) {
+    fail(400, 'The code is incorrect. Please try again.', true);
+  }
+  return challenge;
+}
+
 const A = {
-  async signup(db, b) {
-    const reg = clean(b.reg, 10), name = clean(b.name, 80), pw = String(b.password ?? '');
+  async signup() {
+    fail(400, 'Student signup requires a verified college email address.');
+  },
+
+  async startEmailSignup(db, b) {
+    const reg = clean(b.reg, 10), name = clean(b.name, 80);
     if (!/^202550\d{4}$/.test(reg) || reg === ADMIN_REG) fail(400, 'Registration number must be 202550 followed by exactly 4 digits.');
     if (!name) fail(400, 'Name is required.');
-    if (pw.length < 6 || pw.length > 200) fail(400, 'Password must be 6 to 200 characters.');
-    if (db.users[reg]) fail(400, 'That registration number is already registered.');
-    db.users[reg] = { reg, name, dept: 'CSE', year: '1st Year', phone: '', email: '', role: 'student', hash: await hash(pw) };
-    return { ok: true };
+    if (db.users[reg]) fail(400, 'That registration number is already registered. Use existing-account verification.');
+    const email = studentEmail(b.email);
+    ensureStudentEmailAvailable(db, email, reg);
+    await issueEmailCode(db, email, { purpose: 'signup', reg, name });
+    return { ok: true, email };
+  },
+
+  async startEmailMigration(db, b) {
+    const reg = clean(b.reg, 10), password = String(b.password ?? '');
+    const user = db.users[reg];
+    if (!user || user.role === 'admin' || !await verify(password, user.hash)) {
+      fail(401, 'Registration number or current CampusLoop password is incorrect.');
+    }
+    if (user.emailVerifiedAt && user.loginEmail) {
+      fail(400, 'This account is already verified. Log in with your college email.');
+    }
+    const email = studentEmail(b.email);
+    ensureStudentEmailAvailable(db, email, reg);
+    await issueEmailCode(db, email, { purpose: 'migration', reg });
+    return { ok: true, email };
+  },
+
+  async resendEmailCode(db, b) {
+    const email = studentEmail(b.email);
+    const previous = db.emailChallenges[email];
+    if (!previous || previous.expiresAt <= Date.now()) {
+      fail(400, 'The code is invalid or expired. Start verification again.');
+    }
+    if (previous.verifiedAt) fail(400, 'This email is already verified for signup. Create your CampusLoop password.');
+    const { purpose, reg, name } = previous;
+    await issueEmailCode(db, email, { purpose, reg, name });
+    return { ok: true, email };
+  },
+
+  async verifyEmailSignup(db, b) {
+    const email = studentEmail(b.email), code = String(b.code ?? '').trim();
+    const challenge = checkEmailCode(db, email, code, 'signup');
+    if (db.users[challenge.reg]) {
+      delete db.emailChallenges[email];
+      fail(400, 'That registration number is already registered. Use existing-account verification.', true);
+    }
+    ensureStudentEmailAvailable(db, email, challenge.reg);
+    const verificationToken = crypto.randomBytes(32).toString('hex');
+    challenge.verifiedAt = Date.now();
+    challenge.signupTokenDigest = emailCodeDigest(email, verificationToken, process.env.EMAIL_OTP_SECRET);
+    challenge.digest = '';
+    return { ok: true, email, verificationToken };
+  },
+
+  async completeEmailSignup(db, b) {
+    const email = studentEmail(b.email), verificationToken = String(b.verificationToken ?? '');
+    const password = String(b.password ?? '');
+    const challenge = db.emailChallenges[email];
+    if (!challenge || challenge.purpose !== 'signup' || !challenge.verifiedAt ||
+        challenge.expiresAt <= Date.now() || !/^[a-f0-9]{64}$/i.test(verificationToken)) {
+      fail(400, 'Email verification expired. Start signup again.');
+    }
+    if (password.length < 6 || password.length > 200) {
+      fail(400, 'Password must be 6 to 200 characters.');
+    }
+    const expected = Buffer.from(challenge.signupTokenDigest || '', 'hex');
+    const actual = Buffer.from(emailCodeDigest(email, verificationToken, process.env.EMAIL_OTP_SECRET), 'hex');
+    if (expected.length !== actual.length || !crypto.timingSafeEqual(actual, expected)) {
+      fail(401, 'Email verification expired. Start signup again.');
+    }
+    if (db.users[challenge.reg]) {
+      delete db.emailChallenges[email];
+      fail(400, 'That registration number is already registered. Use existing-account verification.');
+    }
+    ensureStudentEmailAvailable(db, email, challenge.reg);
+    const user = {
+      reg: challenge.reg, name: challenge.name, dept: 'CSE', year: '1st Year',
+      phone: '', email: '', loginEmail: email, emailVerifiedAt: Date.now(),
+      role: 'student', hash: await hash(password)
+    };
+    db.users[user.reg] = user;
+    delete db.emailChallenges[email];
+    const token = crypto.randomBytes(32).toString('hex');
+    db.sessions[token] = { reg: user.reg, exp: Date.now() + SESSION_MS };
+    return { token, me: privatePub(user) };
+  },
+
+  async verifyEmailMigration(db, b) {
+    const email = studentEmail(b.email), code = String(b.code ?? '').trim();
+    const challenge = checkEmailCode(db, email, code, 'migration');
+    const user = db.users[challenge.reg];
+    if (!user || user.role === 'admin' || user.emailVerifiedAt) {
+      delete db.emailChallenges[email];
+      fail(400, 'This account can no longer be verified with this code. Start again.', true);
+    }
+    ensureStudentEmailAvailable(db, email, user.reg);
+    user.loginEmail = email;
+    user.emailVerifiedAt = Date.now();
+    delete db.emailChallenges[email];
+    const token = crypto.randomBytes(32).toString('hex');
+    db.sessions[token] = { reg: user.reg, exp: Date.now() + SESSION_MS };
+    return { token, me: privatePub(user) };
   },
 
   async login(db, b) {
-    const reg = clean(b.reg, 10), u = db.users[reg];
+    const email = emailAddress(b.email);
+    const u = email === ADMIN_EMAIL
+      ? db.users[ADMIN_REG]
+      : Object.values(db.users).find(user => user.role !== 'admin' && user.loginEmail === email && user.emailVerifiedAt);
     const ok = u && await verify(String(b.password ?? ''), u.hash);
-    if (!ok) fail(401, 'Login unsuccessful. Check your registration number and password.');
+    if (!ok) fail(401, 'Login unsuccessful. Check your email and CampusLoop password.');
     const token = crypto.randomBytes(32).toString('hex');
-    db.sessions[token] = { reg, exp: Date.now() + SESSION_MS };
-    return { token, me: pub(u) };
+    db.sessions[token] = { reg: u.reg, exp: Date.now() + SESSION_MS };
+    return { token, me: privatePub(u) };
   },
 
   async logout(db, b) { delete db.sessions[b.token]; return { ok: true }; },
@@ -176,7 +369,7 @@ const A = {
   async state(db, b) {
     const u = me(db, b.token), adm = isAdmin(u);
     return {
-      me: pub(u),
+      me: privatePub(u),
       users: Object.fromEntries(Object.values(db.users).map(x => [x.reg, pub(x)])),
       items: db.items,
       reqs: db.reqs.filter(r => r.from === u.reg || r.to === u.reg),
@@ -405,18 +598,38 @@ const A = {
   }
 };
 
+export const authActions = Object.freeze({
+  startEmailSignup: A.startEmailSignup,
+  startEmailMigration: A.startEmailMigration,
+  resendEmailCode: A.resendEmailCode,
+  verifyEmailSignup: A.verifyEmailSignup,
+  completeEmailSignup: A.completeEmailSignup,
+  verifyEmailMigration: A.verifyEmailMigration,
+  login: A.login
+});
+
 export default async (req) => {
   if (req.method !== 'POST') return json(405, { error: 'Method not allowed.' });
   let b;
   try { b = JSON.parse((await req.text()) || '{}'); } catch { return json(400, { error: 'Invalid request.' }); }
   if (!Object.prototype.hasOwnProperty.call(A, b.action)) return json(400, { error: 'Unknown action.' });
+  let db;
   try {
-    const db = await load();
+    db = await load();
     const out = await A[b.action](db, b);
-    if (b.action !== 'inbox' && b.action !== 'conversation') await save(db);
+    if (!['inbox', 'conversation'].includes(b.action)) await save(db);
     return json(200, out);
   } catch (e) {
-    if (e instanceof HttpError) return json(e.status, { error: e.message });
+    if (e instanceof HttpError) {
+      if (e.persist && db) {
+        try { await save(db); }
+        catch (saveError) {
+          console.error(saveError);
+          return json(500, { error: 'Server error. Please try again.' });
+        }
+      }
+      return json(e.status, { error: e.message });
+    }
     console.error(e);
     return json(500, { error: 'Server error. Please try again.' });
   }

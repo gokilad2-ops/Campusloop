@@ -6,9 +6,11 @@
   "description": "CampusLoop - college student marketplace and thrift platform",
   "dependencies": {
     "@netlify/blobs": "^8.0.0",
-    "@supabase/supabase-js": "^2.57.0"
+    "@supabase/supabase-js": "^2.57.0",
+    "nodemailer": "^10.6.6"
   },
   "scripts": {
-    "migrate:netlify": "node --env-file=.env.local scripts/migrate-netlify-to-supabase.js"
+    "migrate:netlify": "node --env-file=.env.local scripts/migrate-netlify-to-supabase.js",
+    "test": "node --test"
   }
 }

@@ -16,17 +16,26 @@ Keep the current Netlify site available until the new host and migrated data hav
    - `DATA_BACKEND` = `supabase`
    - `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` from the Supabase project settings. The service-role key is secret and must only be configured server-side.
    - `ADMIN_REG` and `ADMIN_EMAIL` for the admin account, plus a new strong `ADMIN_PASSWORD` of your choice. The migrated admin account will be updated to this password the first time the API runs. Do not commit or share it.
-4. Before opening the deployed app for the first time, migrate the existing Netlify Blobs state. This prevents the app from creating a fresh database row before the import.
+4. Configure server-side email verification for students:
+   - Turn on 2-Step Verification for the sender Gmail account, [create a Google App Password](https://support.google.com/accounts/answer/185833), and add `GMAIL_USER`, `GMAIL_APP_PASSWORD`, and a random `EMAIL_OTP_SECRET` of at least 32 characters to Vercel's **Production** and **Preview** environment variables.
+   - `GMAIL_APP_PASSWORD` is not the normal Gmail password. Store it only in Vercel environment variables. `ADMIN_EMAIL` is the configured admin identity and reply address.
+   - Never put provider keys, OTP secrets, or admin passwords in frontend code or commit them.
+5. Before opening the deployed app for the first time, migrate the existing Netlify Blobs state. This prevents the app from creating a fresh database row before the import.
    - Create a Netlify personal access token and get the Netlify site ID from the existing project settings.
    - Copy `.env.example` to `.env.local`, then fill in the Netlify site ID/token and Supabase URL/service-role key. Keep `.env.local` private; it is ignored by Git.
    - With Node.js 20.6 or newer, run `npm install` and then `npm run migrate:netlify`. The script refuses to overwrite an existing Supabase state row.
-5. Open the Vercel URL and test login, listings, and requests. Users may need to log in again on the new domain, but their account passwords and marketplace data are imported.
-6. Keep the Netlify site as a rollback option until the Vercel site is confirmed working.
+6. First test OTP delivery from a Vercel Preview deployment. Gmail quotas and anti-abuse limits apply, and SMTP delivery must be confirmed from the deployment environment. Then test email signup, existing-account migration, admin login, listings, and requests. Existing students verify a college email at their next login; their existing CampusLoop password and marketplace data are preserved.
+7. Keep the Netlify site as a rollback option until the Vercel site is confirmed working.
 
 Do not put `SUPABASE_SERVICE_ROLE_KEY`, `NETLIFY_AUTH_TOKEN`, or `ADMIN_PASSWORD` in frontend code or commit them to Git.
 
+## Student email verification
+Student signup accepts only addresses at `student.annauniv.edu`. Students enter their registration number, name, and college email, verify a one-time code sent through Gmail SMTP, and then create a separate CampusLoop password. Codes expire after 10 minutes, can be attempted five times, and are limited to five messages per address per hour with a one-minute resend cooldown. CampusLoop never requests or checks a university password. Gmail sending quotas and anti-abuse limits apply.
+
+Students log in with their verified college email and CampusLoop password. Existing students use the “Verify your college email” path with their current registration number and CampusLoop password, then complete email verification; their registration number remains the internal account ID. The configured admin account is exempt from the student email-domain restriction and logs in with `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
+
 ## Admin
-Log in with the `ADMIN_REG` number and `ADMIN_PASSWORD`. The admin account is created or updated automatically from these settings. Admin rights never come from anything a user can edit.
+The admin account is created or updated automatically from the server-side `ADMIN_REG`, `ADMIN_EMAIL`, and `ADMIN_PASSWORD` settings. Admin rights never come from anything a user can edit.
 
 Admins can review private listing reports in the Help Center. Students can report another user's listing from its details; reports are visible only to admins, and repeat open reports for the same listing are prevented.
 
@@ -37,5 +46,8 @@ After a seller accepts a request, the buyer and seller can privately message eac
 ## Updating the site later
 Edit files, commit, and push to GitHub. Vercel deploys changes from the connected branch automatically.
 
+## Custom domain and Google indexing
+Register a domain, add it to the Vercel project, and configure its DNS as directed by Vercel. After the domain is verified, update the canonical URL in `frontend/index.html` and the URLs in `frontend/robots.txt` and `frontend/sitemap.xml`. Verify the domain in Google Search Console and submit the sitemap. Google controls indexing and result ranking; submitting a sitemap does not guarantee a position or indexing date.
+
 ## Known limits
-No password reset or email verification. Listing photos are stored in the database JSON record. See [`database/README.md`](./database/README.md).
+No password reset. Listing photos and application data are stored in the database JSON record, which can lose concurrent updates under heavier traffic. See [`database/README.md`](./database/README.md).
